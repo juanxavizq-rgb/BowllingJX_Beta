@@ -37,6 +37,8 @@ button:focus-visible{outline:3px solid var(--sun);outline-offset:2px}
 .ballBtn[aria-pressed=true]{border-color:var(--violet);background:#e4dcff}
 .ballBtn canvas{width:72px;height:72px}
 .ballBtn small{font-weight:600;opacity:.75;font-size:13px}
+.stats{display:grid;grid-template-columns:auto 1fr;gap:3px 6px;align-items:center;width:100%;margin-top:4px;font-size:13px;font-weight:600;text-align:left}
+.stats i{height:7px;background:#d8d0ff;border-radius:4px;overflow:hidden}.stats b{display:block;height:100%;background:var(--violet)}
 .go{background:var(--coral);color:#fff;font-size:20px;width:100%;box-shadow:0 4px 0 #b8322a}
 .alt{background:#ebe7ff;color:var(--ink)}
 .help{font-size:14px;opacity:.8;margin-top:12px;text-align:center}
@@ -139,11 +141,13 @@ const texCanvas={};
 for(const k in DRAW){const c=document.createElement('canvas');c.width=512;c.height=256;DRAW[k](c.getContext('2d'),512,256);texCanvas[k]=c;}
 
 /* Tipos de bola: cada una se comporta distinto */
+// jump: impulso de salto · vmax: velocidad máxima · accel: aceleración · control: giro lateral
+// grip: agarre con la pista · rest: rebote · pin: fuerza contra los bolos · bars: Salto/Velocidad/Control (1-5)
 const BALLS={
-  futbol:{name:'Fútbol',desc:'Equilibrada',r:1.15,mass:4,rest:.3,force:34},
-  basket:{name:'Básquet',desc:'Grande y rebota',r:1.3,mass:5,rest:.55,force:40},
-  volley:{name:'Vóley',desc:'Ligera y veloz',r:1.05,mass:2.6,rest:.4,force:24},
-  beisbol:{name:'Béisbol',desc:'Pequeña y pesada',r:.85,mass:6,rest:.15,force:44}
+  futbol:{name:'Fútbol',desc:'Equilibrada',r:1.15,mass:4,rest:.3,jump:9,vmax:14,accel:9,control:1,grip:.5,pin:1,bars:[3,3,4]},
+  basket:{name:'Básquet',desc:'Rebota mucho',r:1.3,mass:5,rest:.7,jump:11,vmax:12,accel:7,control:.85,grip:.6,pin:1.15,bars:[4,2,3]},
+  volley:{name:'Vóley',desc:'Salta altísimo',r:1.05,mass:2.6,rest:.45,jump:13,vmax:13,accel:11,control:1,grip:.5,pin:.7,bars:[5,3,4]},
+  beisbol:{name:'Béisbol',desc:'Rapidísima',r:.85,mass:6,rest:.1,jump:7,vmax:24,accel:13,control:.65,grip:.25,pin:1.3,bars:[1,5,2]}
 };
 
 /* ---------- Escena ---------- */
@@ -289,7 +293,7 @@ function processHits(){
     let dx=pin.position.x-src.position.x,dz=pin.position.z-src.position.z;
     const l=Math.hypot(dx,dz)||1;dx=dx/l+(sp?sv.x/sp:0);dz=dz/l+(sp?sv.z/sp:0);
     const m=Math.hypot(dx,dz)||1;dx/=m;dz/=m;
-    const s=pin.mass*(src===ball?Math.max(4,Math.min(10,sp*.5)):Math.max(2.5,Math.min(6,sp*.6)));
+    const s=pin.mass*(src===ball?Math.max(4,Math.min(10,sp*.5))*cfg.pin:Math.max(2.5,Math.min(6,sp*.6)));
     pin.applyImpulse(new CANNON.Vec3(dx*s,pin.mass*1.2,dz*s),new CANNON.Vec3(pin.position.x,pin.position.y+.7,pin.position.z));
   }
 }
@@ -312,7 +316,7 @@ function makeBall(key){
   if(ball){removeBody(ball);scene.remove(ballMesh);}
   ballKey=key;cfg=BALLS[key];
   ball=new CANNON.Body({mass:cfg.mass,material:mBall,shape:new CANNON.Sphere(cfg.r),linearDamping:.08,angularDamping:.25});
-  ball.allowSleep=false;world.addBody(ball);cmBallTrack.restitution=cfg.rest;
+  ball.allowSleep=false;world.addBody(ball);cmBallTrack.restitution=cfg.rest;cmBallTrack.friction=cfg.grip;
   texCache[key]=texCache[key]||new THREE.CanvasTexture(texCanvas[key]);
   ballMesh=new THREE.Mesh(new THREE.SphereGeometry(cfg.r,48,32),new THREE.MeshStandardMaterial({map:texCache[key],roughness:.55}));
   ballMesh.castShadow=true;scene.add(ballMesh);
@@ -363,10 +367,18 @@ function control(){
   if(keys.d||keys.arrowright||touch.right)s+=1;if(keys.a||keys.arrowleft||touch.left)s-=1;
   const fw=state==='bowl'?new THREE.Vector3(0,0,-1):tans[idx],rt=new THREE.Vector3(-fw.z,0,fw.x);
   const y=ball.position.y,grounded=y<cfg.r+.2&&y>cfg.r-.4;
-  const k=cfg.force*(grounded?1:.35)*(state==='bowl'?.6:1);
-  const F=fw.clone().multiplyScalar(f).addScaledVector(rt,s);
-  if(F.lengthSq()>0){F.normalize().multiplyScalar(k);ball.applyForce(new CANNON.Vec3(F.x,0,F.z),ball.position);}
-  if(jumpReq&&grounded&&ball.velocity.y<2)ball.velocity.y=9;
+  const vx=ball.velocity.x,vz=ball.velocity.z,sp=Math.hypot(vx,vz);
+  const F=fw.clone().multiplyScalar(f).addScaledVector(rt,s*cfg.control);
+  if(F.lengthSq()>0){
+    if(F.length()>1)F.normalize();
+    // Al llegar a su velocidad máxima, la bola ya no acelera más en esa dirección
+    const dot=F.x*vx+F.z*vz;
+    if(sp>cfg.vmax&&dot>0){F.x-=dot*vx/(sp*sp);F.z-=dot*vz/(sp*sp);}
+    F.multiplyScalar(cfg.accel*cfg.mass*(grounded?1:.35)*(state==='bowl'?.6:1));
+    ball.applyForce(new CANNON.Vec3(F.x,0,F.z),ball.position);
+  }
+  if(sp>cfg.vmax*1.25){const c=cfg.vmax*1.25/sp;ball.velocity.x*=c;ball.velocity.z*=c;}
+  if(jumpReq&&grounded&&ball.velocity.y<2)ball.velocity.y=cfg.jump;
   jumpReq=false;
 }
 
@@ -412,7 +424,7 @@ function frame(now){
 }
 
 /* ---------- Menú ---------- */
-$('balls').innerHTML=Object.entries(BALLS).map(([k,b])=>`<button class="ballBtn" data-ball="${k}" aria-pressed="${k===ballKey}"><canvas width="144" height="144"></canvas><span>${b.name}</span><small>${b.desc}</small></button>`).join('');
+$('balls').innerHTML=Object.entries(BALLS).map(([k,b])=>`<button class="ballBtn" data-ball="${k}" aria-pressed="${k===ballKey}"><canvas width="144" height="144"></canvas><span>${b.name}</span><small>${b.desc}</small><span class="stats">${['Salto','Velocidad','Control'].map((n,i)=>`<span>${n}</span><i><b style="width:${b.bars[i]*20}%"></b></i>`).join('')}</span></button>`).join('');
 document.querySelectorAll('.ballBtn').forEach(btn=>{
   const c=btn.querySelector('canvas'),g=c.getContext('2d'),k=btn.dataset.ball;
   g.save();g.beginPath();g.arc(72,72,68,0,2*PI);g.clip();g.drawImage(texCanvas[k],128,0,256,256,4,4,136,136);
